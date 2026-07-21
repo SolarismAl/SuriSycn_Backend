@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\ValidationException;
+use Illuminate\Support\Facades\Cache;
 use App\Traits\ApiResponse;
 
 class AuthController extends BaseApiController
@@ -33,6 +34,8 @@ class AuthController extends BaseApiController
         ]);
 
         $token = $user->createToken('auth_token')->plainTextToken;
+
+        Cache::forget('users_list');
 
         return $this->successResponse([
             'user' => $user,

@@ -54,14 +54,14 @@ class Event extends Model
     {
         return $this->belongsToMany(User::class, 'event_user_tags')
                     ->using(EventUserTag::class)
-                    ->withPivot('id')
+                    ->withPivot('id', 'status')
                     ->withTimestamps();
     }
 
     public function getFormattedScheduleAttribute()
     {
-        $start = $this->start_date;
-        $end = $this->end_date;
+        $start = $this->start_date->copy()->setTimezone('Asia/Manila');
+        $end = $this->end_date->copy()->setTimezone('Asia/Manila');
 
         if ($start->isSameDay($end)) {
             return $start->format('F j, Y g:i A') . ' - ' . $end->format('g:i A');

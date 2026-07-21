@@ -34,6 +34,8 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         // Core Business Modules
         Route::get('/users', [\App\Http\Controllers\Api\V1\UserController::class, 'index']);
         Route::get('/departments', [\App\Http\Controllers\Api\V1\DepartmentController::class, 'index']);
+        Route::post('/events/{id}/rsvp', [EventController::class, 'rsvp']);
+        Route::get('/events/{id}/export', [EventController::class, 'export']);
         Route::apiResource('events', EventController::class);
         Route::apiResource('reservations', ReservationController::class);
         Route::apiResource('tasks', TaskController::class);

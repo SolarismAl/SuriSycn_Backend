@@ -4,14 +4,17 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 
 class UserController extends BaseApiController
 {
     public function index()
     {
-        $users = User::select('id', 'first_name', 'last_name', 'email', 'role', 'department_id', 'created_at')
-            ->orderBy('created_at', 'desc')
-            ->get();
+        $users = Cache::remember('users_list', 3600, function () {
+            return User::select('id', 'first_name', 'last_name', 'email', 'role', 'department_id', 'created_at')
+                ->orderBy('created_at', 'desc')
+                ->get();
+        });
         return $this->successResponse($users, 'Users retrieved successfully');
     }
 
@@ -29,6 +32,8 @@ class UserController extends BaseApiController
         }
 
         $user->update(['role' => $validated['role']]);
+        
+        Cache::forget('users_list');
 
         return $this->successResponse(
             $user->only('id', 'first_name', 'last_name', 'email', 'role'),
