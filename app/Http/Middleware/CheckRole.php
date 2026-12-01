@@ -15,11 +15,12 @@ class CheckRole
      */
     public function handle(Request $request, Closure $next, string ...$roles): Response
     {
-        if (! $request->user() || ! in_array($request->user()->role, $roles)) {
+        if (! $request->user() || ! in_array($request->user()->role, $roles, true)) {
             return response()->json([
                 'status' => 'error',
                 'message' => 'Unauthorized access. Insufficient role permissions.',
-                'data' => null
+                'errors' => null,
+                'data' => null,
             ], 403);
         }
 

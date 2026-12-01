@@ -16,6 +16,11 @@ class EnableRls extends Command
 
     public function handle()
     {
+        if (\Illuminate\Support\Facades\DB::connection()->getDriverName() !== 'pgsql') {
+            $this->warn('Skipping db:enable-rls because the active database connection is not PostgreSQL.');
+            return self::SUCCESS;
+        }
+
         \Illuminate\Support\Facades\DB::unprepared("
             DO $$
             DECLARE

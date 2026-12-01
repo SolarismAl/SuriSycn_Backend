@@ -34,18 +34,21 @@ class TaskAssignedNotification extends Notification implements \Illuminate\Contr
     public function toMail(object $notifiable): MailMessage
     {
         $dueDate = $this->task->due_date ? $this->task->due_date->format('M d, Y h:i A') : 'No due date';
-        
+        $creator = $this->task->creator;
+        $senderName = $creator ? trim($creator->first_name . ' ' . $creator->last_name) : 'SuriSync System';
+        $frontendUrl = rtrim((string) config('app.frontend_url', env('FRONTEND_URL', config('app.url'))), '/');
+
         return (new MailMessage)
                     ->subject('Task Assigned: ' . $this->task->title)
-                    ->greeting('Hello ' . $notifiable->first_name . ',')
+                    ->greeting('Hello ' . ($notifiable->first_name ?? 'Colleague') . ',')
                     ->line('You have been assigned a new task.')
                     ->line('**Title:** ' . $this->task->title)
-                    ->line('**Description:** ' . $this->task->description)
+                    ->line('**Description:** ' . ($this->task->description ?? 'No description provided'))
                     ->line('**Due Date:** ' . $dueDate)
-                    ->line('**Priority:** ' . ucfirst($this->task->priority))
-                    ->action('View Task', url('/tasks/' . $this->task->id))
-                    ->line('Sender: ' . $this->task->creator->first_name . ' ' . $this->task->creator->last_name)
-                    ->salutation("Best regards,\nCITO Workspace Operations");
+                    ->line('**Priority:** ' . ucfirst((string) $this->task->priority))
+                    ->action('View Task', $frontendUrl . '/dashboard/tasks')
+                    ->line('Sender: ' . $senderName)
+                    ->salutation("Best regards,\nSuriSync Workspace Operations");
     }
 
     /**

@@ -29,12 +29,22 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(60)->by($request->user()?->id ?: $request->ip());
         });
 
+        RateLimiter::for('auth', function (Request $request) {
+            $email = strtolower((string) $request->input('email', ''));
+
+            return Limit::perMinute(10)->by($email . '|' . $request->ip());
+        });
+
         Mail::extend('gmail_api', function (array $config = []) {
             return new GmailApiTransport($config);
         });
 
         Gate::define('is-admin', function ($user) {
             return $user->role === \App\Enums\Role::ADMIN->value;
+        });
+
+        Gate::define('is-manager', function ($user) {
+            return $user->role === \App\Enums\Role::MANAGER->value;
         });
 
         Gate::define('is-staff', function ($user) {

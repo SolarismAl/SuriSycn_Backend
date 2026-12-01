@@ -13,7 +13,7 @@ class ReservationPolicy
      */
     public function viewAny(User $user): bool
     {
-        return false;
+        return true;
     }
 
     /**
@@ -21,7 +21,7 @@ class ReservationPolicy
      */
     public function view(User $user, Reservation $reservation): bool
     {
-        return false;
+        return true;
     }
 
     /**
@@ -29,7 +29,7 @@ class ReservationPolicy
      */
     public function create(User $user): bool
     {
-        return false;
+        return true;
     }
 
     /**
@@ -37,7 +37,15 @@ class ReservationPolicy
      */
     public function update(User $user, Reservation $reservation): bool
     {
-        return false;
+        return $user->isAdmin() || $user->isManager() || $user->isStaff() || $reservation->requested_by === $user->id;
+    }
+
+    /**
+     * Determine whether the user can approve or reject the model.
+     */
+    public function approve(User $user, Reservation $reservation): bool
+    {
+        return $user->isAdmin() || $user->isManager() || $user->isStaff();
     }
 
     /**
@@ -45,7 +53,7 @@ class ReservationPolicy
      */
     public function delete(User $user, Reservation $reservation): bool
     {
-        return false;
+        return $user->isAdmin() || $user->isManager() || $user->isStaff() || $reservation->requested_by === $user->id;
     }
 
     /**
@@ -53,7 +61,7 @@ class ReservationPolicy
      */
     public function restore(User $user, Reservation $reservation): bool
     {
-        return false;
+        return $user->isAdmin();
     }
 
     /**
@@ -61,6 +69,6 @@ class ReservationPolicy
      */
     public function forceDelete(User $user, Reservation $reservation): bool
     {
-        return false;
+        return $user->isAdmin();
     }
 }

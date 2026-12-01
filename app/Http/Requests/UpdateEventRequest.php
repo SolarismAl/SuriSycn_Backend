@@ -26,7 +26,7 @@ class UpdateEventRequest extends FormRequest
             'title' => 'sometimes|string|max:255',
             'description' => 'nullable|string',
             'start_date' => 'sometimes|date',
-            'end_date' => 'sometimes|date|after_or_equal:start_date',
+            'end_date' => 'sometimes|date',
             'recurrence' => 'nullable|string',
             'color' => 'nullable|string|max:20',
             'department_id' => 'nullable|uuid|exists:departments,id',
@@ -37,5 +37,24 @@ class UpdateEventRequest extends FormRequest
             'is_meeting' => 'nullable|boolean',
             'is_reminder' => 'nullable|boolean',
         ];
+    }
+
+    public function withValidator($validator): void
+    {
+        $validator->after(function ($validator) {
+            if ($validator->errors()->has('start_date') || $validator->errors()->has('end_date')) {
+                return;
+            }
+
+            $eventId = $this->route('event');
+            $existing = $eventId ? \App\Models\Event::find($eventId) : null;
+
+            $start = $this->input('start_date') ?? $existing?->start_date;
+            $end = $this->input('end_date') ?? $existing?->end_date;
+
+            if ($start && $end && \Illuminate\Support\Carbon::parse($end)->lt(\Illuminate\Support\Carbon::parse($start))) {
+                $validator->errors()->add('end_date', 'The end date must be after or equal to the start date.');
+            }
+        });
     }
 }

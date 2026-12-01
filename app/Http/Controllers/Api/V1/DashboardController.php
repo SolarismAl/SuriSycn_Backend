@@ -16,15 +16,27 @@ class DashboardController extends BaseApiController
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $isPrivileged = $user->isAdmin() || $user->isManager() || $user->isStaff();
         $today = Carbon::today();
-        $now   = Carbon::now();
 
         // --- Stats ---
-        $totalEmployees   = User::count();
-        $pendingReservations = Reservation::where('status', 'pending')->count();
+        $totalEmployees = $isPrivileged ? User::count() : 0;
 
-        // Tasks progress: average progress across all tasks (0-100)
-        $tasksAvgProgress = Task::avg('progress') ?? 0;
+        $pendingQuery = Reservation::where('status', 'pending');
+        if (! $isPrivileged) {
+            $pendingQuery->where('requested_by', $user->id);
+        }
+        $pendingReservations = (clone $pendingQuery)->count();
+
+        $taskQuery = Task::query();
+        if (! $isPrivileged) {
+            $taskQuery->where(function ($q) use ($user) {
+                $q->where('created_by', $user->id)
+                    ->orWhere('assigned_to', $user->id);
+            });
+        }
+        $tasksAvgProgress = (clone $taskQuery)->avg('progress') ?? 0;
 
         // Today's reservations (approved ones starting today)
         $todayReservationsCount = Reservation::whereDate('start_time', $today)
@@ -40,19 +52,23 @@ class DashboardController extends BaseApiController
             ->get();
 
         // --- Pending Approvals (pending reservations) ---
-        $pendingApprovals = Reservation::with('requester')
-            ->where('status', 'pending')
+        $pendingApprovals = $pendingQuery->with('requester')
             ->orderBy('created_at', 'desc')
             ->limit(10)
             ->get();
 
-        // --- Announcements ---
-        $announcements = Announcement::orderBy('published_at', 'desc')
-            ->limit(5)
-            ->get();
+        // --- Announcements (hide unpublished drafts from non-admins) ---
+        $announcementQuery = Announcement::with('creator')
+            ->orderBy('published_at', 'desc');
+        if (! $user->isAdmin()) {
+            $announcementQuery->whereNotNull('published_at')
+                ->where('published_at', '<=', Carbon::now());
+        }
+        $announcements = $announcementQuery->limit(5)->get();
 
         // --- Recent Tasks ---
-        $recentTasks = Task::orderBy('created_at', 'desc')
+        $recentTasks = $taskQuery->with(['assignee', 'creator'])
+            ->orderBy('created_at', 'desc')
             ->limit(5)
             ->get();
 
@@ -63,10 +79,10 @@ class DashboardController extends BaseApiController
                 'tasks_progress'        => round($tasksAvgProgress),
                 'today_reservations'    => $todayReservationsCount,
             ],
-            'today_schedule'   => ReservationResource::collection($todaySchedule),
+            'today_schedule'    => ReservationResource::collection($todaySchedule),
             'pending_approvals' => ReservationResource::collection($pendingApprovals),
-            'announcements'    => AnnouncementResource::collection($announcements),
-            'recent_tasks'     => TaskResource::collection($recentTasks),
+            'announcements'     => AnnouncementResource::collection($announcements),
+            'recent_tasks'      => TaskResource::collection($recentTasks),
         ], 'Dashboard data retrieved successfully');
     }
 }

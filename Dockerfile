@@ -32,11 +32,15 @@ COPY . .
 # Install Composer dependencies (optimizing for production)
 RUN composer install --no-dev --optimize-autoloader --no-interaction
 
+# Increase PHP upload and POST limits for base64 document uploads
+RUN printf "upload_max_filesize=20M\npost_max_size=20M\nmemory_limit=256M\n" > /usr/local/etc/php/conf.d/uploads.ini
+
 # Set correct permissions for Laravel storage and cache
 RUN chown -R www-data:www-data /var/www/html/storage /var/www/html/bootstrap/cache
 
-# Render injects a $PORT environment variable.
+# Render injects a $PORT environment variable (defaults to 80 in start.sh).
 # Configure Apache to listen on this port dynamically.
+ENV PORT=80
 RUN sed -i 's/Listen 80/Listen ${PORT}/g' /etc/apache2/ports.conf
 RUN sed -i 's/:80/:${PORT}/g' /etc/apache2/sites-available/000-default.conf
 

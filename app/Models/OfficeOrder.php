@@ -2,13 +2,14 @@
 
 namespace App\Models;
 
+use App\Traits\LogsActivity;
+use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
 
 class OfficeOrder extends Model
 {
-    use HasFactory, HasUuids;
+    use HasFactory, HasUuids, LogsActivity;
 
     protected $fillable = [
         'memo_number',
@@ -17,14 +18,26 @@ class OfficeOrder extends Model
         'date_issued',
         'valid_from',
         'valid_until',
+        'ot_start_date',
+        'ot_end_date',
+        'ot_start_time',
+        'ot_end_time',
+        'break_minutes',
+        'is_holiday',
+        'estimated_cto_hours',
         'is_active',
-        'created_by'
+        'created_by',
     ];
 
     protected $casts = [
         'date_issued' => 'date',
         'valid_from' => 'date',
         'valid_until' => 'date',
+        'ot_start_date' => 'date',
+        'ot_end_date' => 'date',
+        'break_minutes' => 'integer',
+        'is_holiday' => \App\Casts\PgBooleanCast::class,
+        'estimated_cto_hours' => 'decimal:2',
         'is_active' => \App\Casts\PgBooleanCast::class,
     ];
 
@@ -36,6 +49,11 @@ class OfficeOrder extends Model
     public function ctoEntries()
     {
         return $this->hasMany(CtoEntry::class);
+    }
+
+    public function allocations()
+    {
+        return $this->hasMany(CtoEntryAllocation::class);
     }
 
     public function creator()

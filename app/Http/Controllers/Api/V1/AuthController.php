@@ -2,14 +2,14 @@
 
 namespace App\Http\Controllers\Api\V1;
 
-use App\Http\Controllers\Controller;
+use App\Enums\Role;
 use App\Models\User;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\Cache;
-use App\Traits\ApiResponse;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rules\Password;
+use Laravel\Sanctum\TransientToken;
 
 class AuthController extends BaseApiController
 {
@@ -22,16 +22,17 @@ class AuthController extends BaseApiController
             'first_name' => 'required|string|max:255',
             'last_name' => 'required|string|max:255',
             'email' => 'required|string|email|max:255|unique:users',
-            'password' => 'required|string|min:8|confirmed',
+            'password' => ['required', 'string', 'confirmed', Password::min(8)],
         ]);
 
-        $user = User::create([
-            'first_name' => $validated['first_name'],
-            'last_name' => $validated['last_name'],
-            'email' => $validated['email'],
-            'password' => Hash::make($validated['password']),
-            'role' => 'user',
+        $user = new User([
+            'first_name' => trim($validated['first_name']),
+            'last_name' => trim($validated['last_name']),
+            'email' => strtolower(trim($validated['email'])),
+            'password' => $validated['password'],
         ]);
+        $user->role = Role::USER->value;
+        $user->save();
 
         $token = $user->createToken('auth_token')->plainTextToken;
 
@@ -54,14 +55,16 @@ class AuthController extends BaseApiController
             'password' => 'required|string',
         ]);
 
-        if (!Auth::attempt($validated)) {
+        $credentials = [
+            'email' => strtolower(trim($validated['email'])),
+            'password' => $validated['password'],
+        ];
+
+        if (!Auth::attempt($credentials)) {
             return $this->errorResponse('Invalid login credentials', 401);
         }
 
-        $user = User::where('email', $validated['email'])->firstOrFail();
-
-        // Optional: Revoke old tokens or keep them depending on policy
-        // $user->tokens()->delete(); 
+        $user = User::where('email', $credentials['email'])->firstOrFail();
 
         $token = $user->createToken('auth_token')->plainTextToken;
 
@@ -77,7 +80,11 @@ class AuthController extends BaseApiController
      */
     public function logout(Request $request)
     {
-        $request->user()->currentAccessToken()->delete();
+        $token = $request->user()?->currentAccessToken();
+
+        if ($token && ! ($token instanceof TransientToken)) {
+            $token->delete();
+        }
 
         return $this->successResponse(null, 'User logged out successfully');
     }
@@ -91,12 +98,66 @@ class AuthController extends BaseApiController
     }
 
     /**
-     * Refresh Token (Sanctum usually relies on short-lived tokens and re-authenticating, or SPA cookies, but we can simulate a refresh endpoint if needed, often not strictly necessary in Sanctum token mode unless rotating).
+     * Update authenticated user's profile
+     */
+    public function updateProfile(Request $request)
+    {
+        $validated = $request->validate([
+            'first_name' => 'required|string|max:255',
+            'last_name' => 'required|string|max:255',
+        ]);
+
+        $user = $request->user();
+        $user->update([
+            'first_name' => trim($validated['first_name']),
+            'last_name' => trim($validated['last_name']),
+        ]);
+
+        Cache::forget('users_list');
+
+        return $this->successResponse($user->fresh(), 'Profile updated successfully');
+    }
+
+    /**
+     * Update authenticated user's password
+     */
+    public function updatePassword(Request $request)
+    {
+        $validated = $request->validate([
+            'current_password' => 'required|string',
+            'password' => ['required', 'string', 'confirmed', Password::min(8)],
+        ]);
+
+        $user = $request->user();
+
+        if (! Hash::check($validated['current_password'], $user->password)) {
+            return $this->errorResponse('Current password is incorrect.', 422);
+        }
+
+        $user->password = $validated['password'];
+        $user->save();
+
+        // Revoke all other tokens on password change
+        $currentToken = $user->currentAccessToken();
+        if ($currentToken && ! ($currentToken instanceof TransientToken)) {
+            $user->tokens()->where('id', '!=', $currentToken->id)->delete();
+        }
+
+        return $this->successResponse(null, 'Password updated successfully');
+    }
+
+    /**
+     * Refresh Token
      */
     public function refresh(Request $request)
     {
         $user = $request->user();
-        $user->currentAccessToken()->delete();
+        $currentToken = $user->currentAccessToken();
+
+        if ($currentToken && ! ($currentToken instanceof TransientToken)) {
+            $currentToken->delete();
+        }
+
         $token = $user->createToken('auth_token')->plainTextToken;
 
         return $this->successResponse([

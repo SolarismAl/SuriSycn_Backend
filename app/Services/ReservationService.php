@@ -2,8 +2,10 @@
 
 namespace App\Services;
 
+use App\Jobs\ReservationNotificationJob;
+use App\Models\Reservation;
 use App\Repositories\Contracts\ReservationRepositoryInterface;
-use Exception;
+use Illuminate\Support\Facades\DB;
 
 class ReservationService extends BaseService
 {
@@ -16,71 +18,82 @@ class ReservationService extends BaseService
 
     public function createReservation(array $data)
     {
-        // Check for conflicts
-        $conflicts = $this->reservationRepository->getConflictingReservations($data['room_name'], $data['start_time'], $data['end_time']);
-        
-        if ($conflicts->isNotEmpty()) {
-            throw new Exception("The room is already reserved or pending during this time.");
-        }
+        return DB::transaction(function () use ($data) {
+            $hasConflict = Reservation::where('room_name', $data['room_name'])
+                ->whereIn('status', ['pending', 'approved'])
+                ->where('start_time', '<', $data['end_time'])
+                ->where('end_time', '>', $data['start_time'])
+                ->lockForUpdate()
+                ->exists();
 
-        $data['status'] = 'pending';
-        return $this->reservationRepository->create($data);
+            if ($hasConflict) {
+                throw new \RuntimeException('The room is already reserved or pending during this time.');
+            }
+
+            $data['status'] = 'pending';
+            return $this->reservationRepository->create($data);
+        });
     }
 
     public function updateStatus(string $id, string $status, string $adminId)
     {
-        $reservation = $this->reservationRepository->findOrFail($id);
+        $reservation = DB::transaction(function () use ($id, $status, $adminId) {
+            $reservation = Reservation::where('id', $id)->lockForUpdate()->firstOrFail();
 
-        if ($status === 'approved') {
-            // Double check conflict before approving just in case
-            $conflicts = $this->reservationRepository->getConflictingReservations(
-                $reservation->room_name,
-                $reservation->start_time,
-                $reservation->end_time,
-                $reservation->id
-            )->where('status', 'approved');
+            if ($status === 'approved') {
+                $hasConflict = Reservation::where('room_name', $reservation->room_name)
+                    ->where('id', '!=', $reservation->id)
+                    ->where('status', 'approved')
+                    ->where('start_time', '<', $reservation->end_time)
+                    ->where('end_time', '>', $reservation->start_time)
+                    ->lockForUpdate()
+                    ->exists();
 
-            if ($conflicts->isNotEmpty()) {
-                throw new Exception("Cannot approve. The room is already approved for another reservation during this time.");
+                if ($hasConflict) {
+                    throw new \RuntimeException('Cannot approve. The room is already approved for another reservation during this time.');
+                }
             }
-        }
 
-        $this->reservationRepository->update([
-            'status'      => $status,
-            'approved_by' => $adminId
-        ], $id);
+            $reservation->update([
+                'status'      => $status,
+                'approved_by' => $adminId,
+            ]);
 
-        $reservation = $this->reservationRepository->findOrFail($id);
+            return $reservation->fresh();
+        });
 
-        \App\Jobs\ReservationNotificationJob::dispatch($reservation->id);
+        ReservationNotificationJob::dispatch($reservation->id);
 
         return $reservation;
     }
 
     public function updateReservation(string $id, array $data)
     {
-        $reservation = $this->reservationRepository->findOrFail($id);
+        return DB::transaction(function () use ($id, $data) {
+            $reservation = Reservation::where('id', $id)->lockForUpdate()->firstOrFail();
 
-        $roomName  = $data['room_name']  ?? $reservation->room_name;
-        $startTime = $data['start_time'] ?? $reservation->start_time;
-        $endTime   = $data['end_time']   ?? $reservation->end_time;
+            $roomName  = $data['room_name']  ?? $reservation->room_name;
+            $startTime = $data['start_time'] ?? $reservation->start_time;
+            $endTime   = $data['end_time']   ?? $reservation->end_time;
 
-        // Check conflicts excluding the current reservation
-        $conflicts = $this->reservationRepository->getConflictingReservations(
-            $roomName,
-            $startTime,
-            $endTime,
-            $id
-        )->where('status', 'approved');
+            $hasConflict = Reservation::where('room_name', $roomName)
+                ->where('id', '!=', $id)
+                ->where('status', 'approved')
+                ->where('start_time', '<', $endTime)
+                ->where('end_time', '>', $startTime)
+                ->lockForUpdate()
+                ->exists();
 
-        if ($conflicts->isNotEmpty()) {
-            throw new Exception("The room already has an approved reservation during this time.");
-        }
+            if ($hasConflict) {
+                throw new \RuntimeException('The room already has an approved reservation during this time.');
+            }
 
-        // Reset to pending when room/time changes, collect only allowed fields
-        $updateData = array_intersect_key($data, array_flip(['room_name', 'start_time', 'end_time']));
-        $updateData['status'] = 'pending';
+            $updateData = array_intersect_key($data, array_flip(['room_name', 'start_time', 'end_time']));
+            $updateData['status'] = 'pending';
 
-        return $this->reservationRepository->update($updateData, $id);
+            $reservation->update($updateData);
+
+            return $reservation->fresh();
+        });
     }
 }

@@ -6,9 +6,11 @@ use App\Http\Controllers\Api\V1\BaseApiController;
 use App\Http\Requests\StoreReservationRequest;
 use App\Http\Requests\UpdateReservationRequest;
 use App\Http\Resources\ReservationResource;
-use App\Services\ReservationService;
+use App\Models\Reservation;
 use App\Repositories\Contracts\ReservationRepositoryInterface;
+use App\Services\ReservationService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 
 class ReservationController extends BaseApiController
 {
@@ -29,13 +31,15 @@ class ReservationController extends BaseApiController
 
     public function store(StoreReservationRequest $request)
     {
+        Gate::authorize('create', Reservation::class);
+
         $data = $request->validated();
         $data['requested_by'] = $request->user()->id;
 
         try {
             $reservation = $this->reservationService->createReservation($data);
             return $this->successResponse(new ReservationResource($reservation), 'Reservation request submitted successfully', 201);
-        } catch (\Exception $e) {
+        } catch (\RuntimeException $e) {
             return $this->errorResponse($e->getMessage(), 409);
         }
     }
@@ -43,50 +47,51 @@ class ReservationController extends BaseApiController
     public function show(string $id)
     {
         $reservation = $this->reservationRepository->findOrFail($id);
+        Gate::authorize('view', $reservation);
+
         return $this->successResponse(new ReservationResource($reservation), 'Reservation retrieved successfully');
     }
 
     public function update(UpdateReservationRequest $request, string $id)
     {
         $reservation = $this->reservationRepository->findOrFail($id);
+        Gate::authorize('update', $reservation);
+
         $user = $request->user();
-
-        // Check authorization: only admin, staff, or the creator can update
-        if ($user->role === 'user' && $reservation->requested_by !== $user->id) {
-            return $this->errorResponse('Unauthorized to update this reservation', 403);
-        }
-
         $data = $request->validated();
+
+        if (isset($data['status'])) {
+            Gate::authorize('approve', $reservation);
+        }
 
         try {
             // If only status is being changed, use the approval flow
             if (isset($data['status']) && count($data) === 1) {
-                // Ensure only admin/staff can approve/reject
-                if ($user->role === 'user') {
-                    return $this->errorResponse('Unauthorized to update reservation status', 403);
-                }
                 $this->reservationService->updateStatus($id, $data['status'], $user->id);
             } else {
-                // Otherwise it's an edit of room/time fields
-                $this->reservationService->updateReservation($id, $data);
+                $requestedStatus = $data['status'] ?? null;
+                unset($data['status']);
+
+                if (! empty($data)) {
+                    $this->reservationService->updateReservation($id, $data);
+                }
+
+                if ($requestedStatus !== null) {
+                    $this->reservationService->updateStatus($id, $requestedStatus, $user->id);
+                }
             }
+
             $reservation = $this->reservationRepository->findOrFail($id);
             return $this->successResponse(new ReservationResource($reservation), 'Reservation updated successfully');
-        } catch (\Exception $e) {
+        } catch (\RuntimeException $e) {
             return $this->errorResponse($e->getMessage(), 409);
         }
     }
 
-
     public function destroy(Request $request, string $id)
     {
         $reservation = $this->reservationRepository->findOrFail($id);
-        $user = $request->user();
-
-        // Check authorization: only admin, staff, or the creator can delete
-        if ($user->role === 'user' && $reservation->requested_by !== $user->id) {
-            return $this->errorResponse('Unauthorized to delete this reservation', 403);
-        }
+        Gate::authorize('delete', $reservation);
 
         $this->reservationRepository->delete($id);
         return $this->successResponse(null, 'Reservation deleted successfully');

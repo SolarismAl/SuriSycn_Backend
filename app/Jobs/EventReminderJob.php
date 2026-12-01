@@ -2,8 +2,11 @@
 
 namespace App\Jobs;
 
+use App\Models\Event;
+use App\Notifications\EventInvitationNotification;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Notification;
 
 class EventReminderJob implements ShouldQueue
 {
@@ -24,10 +27,18 @@ class EventReminderJob implements ShouldQueue
      */
     public function handle(): void
     {
-        // Fetch event, check time, and send reminder to tagged users and creator
-        $event = \App\Models\Event::find($this->eventId);
-        if ($event) {
-            // Implementation of notification
+        $event = Event::with(['taggedUsers', 'creator'])->find($this->eventId);
+        if (! $event) {
+            return;
+        }
+
+        $recipients = $event->taggedUsers->collect();
+        if ($event->creator && ! $recipients->contains('id', $event->creator->id)) {
+            $recipients->push($event->creator);
+        }
+
+        if ($recipients->isNotEmpty()) {
+            Notification::send($recipients, new EventInvitationNotification($event));
         }
     }
 }

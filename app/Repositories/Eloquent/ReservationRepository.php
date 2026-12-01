@@ -17,14 +17,8 @@ class ReservationRepository extends BaseRepository implements ReservationReposit
     {
         $query = $this->model->where('room_name', $roomName)
             ->whereIn('status', ['pending', 'approved'])
-            ->where(function ($query) use ($startTime, $endTime) {
-                $query->whereBetween('start_time', [$startTime, $endTime])
-                      ->orWhereBetween('end_time', [$startTime, $endTime])
-                      ->orWhere(function ($q) use ($startTime, $endTime) {
-                          $q->where('start_time', '<=', $startTime)
-                            ->where('end_time', '>=', $endTime);
-                      });
-            });
+            ->where('start_time', '<', $endTime)
+            ->where('end_time', '>', $startTime);
 
         if ($excludeId) {
             $query->where('id', '!=', $excludeId);

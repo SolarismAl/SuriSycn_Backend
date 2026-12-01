@@ -2,7 +2,8 @@
 
 namespace Database\Seeders;
 
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
+use App\Enums\Role;
+use App\Models\User;
 use Illuminate\Database\Seeder;
 
 class AdminSeeder extends Seeder
@@ -12,12 +13,23 @@ class AdminSeeder extends Seeder
      */
     public function run(): void
     {
-        \App\Models\User::factory()->create([
-            'first_name' => 'Admin',
-            'last_name' => 'User',
-            'email' => 'admin@surisync.gov',
-            'role' => 'admin',
-            'password' => \Illuminate\Support\Facades\Hash::make('password'),
-        ]);
+        $email = env('ADMIN_EMAIL', 'admin@surisync.gov');
+        $password = env('ADMIN_PASSWORD');
+
+        if (! $password) {
+            if (app()->isProduction()) {
+                throw new \RuntimeException('ADMIN_PASSWORD must be set when running AdminSeeder in production.');
+            }
+            $password = 'password';
+        }
+
+        $user = User::firstOrNew(['email' => $email]);
+        if (! $user->exists) {
+            $user->first_name = 'Admin';
+            $user->last_name = 'User';
+            $user->password = $password;
+        }
+        $user->role = Role::ADMIN->value;
+        $user->save();
     }
 }

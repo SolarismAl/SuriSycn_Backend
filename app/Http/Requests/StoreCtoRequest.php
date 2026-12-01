@@ -19,10 +19,14 @@ class StoreCtoRequest extends FormRequest
     {
         $rules = [
             'type' => 'required|in:earned,used',
-            'office_order_id' => 'required|uuid|exists:office_orders,id',
+            'office_order_id' => 'required_if:type,earned|nullable|uuid|exists:office_orders,id',
             'date' => 'required|date',
             'hours' => 'required|numeric|min:0.5',
             'reason' => 'required|string|max:500',
+            'auto_allocate' => 'nullable|boolean',
+            'allocations' => 'nullable|array|min:1',
+            'allocations.*.office_order_id' => 'required_with:allocations|uuid|exists:office_orders,id',
+            'allocations.*.hours' => 'required_with:allocations|numeric|min:0.5',
         ];
 
         if ($this->input('type') === 'earned') {

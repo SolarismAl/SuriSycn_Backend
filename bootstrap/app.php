@@ -19,36 +19,67 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->render(function (\Illuminate\Validation\ValidationException $e, \Illuminate\Http\Request $request) {
             if ($request->is('api/*')) {
                 return response()->json([
-                    'success' => false,
+                    'status' => 'error',
                     'message' => 'Validation Error',
-                    'errors' => $e->errors()
+                    'errors' => $e->errors(),
+                    'data' => null,
                 ], 422);
-            }
-        });
-
-        $exceptions->render(function (\Symfony\Component\HttpKernel\Exception\NotFoundHttpException $e, \Illuminate\Http\Request $request) {
-            if ($request->is('api/*')) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Resource not found'
-                ], 404);
             }
         });
 
         $exceptions->render(function (\Illuminate\Auth\AuthenticationException $e, \Illuminate\Http\Request $request) {
             if ($request->is('api/*')) {
                 return response()->json([
-                    'success' => false,
-                    'message' => 'Unauthenticated'
+                    'status' => 'error',
+                    'message' => 'Unauthenticated',
+                    'errors' => null,
+                    'data' => null,
                 ], 401);
             }
         });
 
-        $exceptions->render(function (\Exception $e, \Illuminate\Http\Request $request) {
+        $exceptions->render(function (\Illuminate\Auth\Access\AuthorizationException $e, \Illuminate\Http\Request $request) {
             if ($request->is('api/*')) {
                 return response()->json([
-                    'success' => false,
-                    'message' => $e->getMessage() ?: 'Server Error'
+                    'status' => 'error',
+                    'message' => $e->getMessage() ?: 'Forbidden',
+                    'errors' => null,
+                    'data' => null,
+                ], 403);
+            }
+        });
+
+        $exceptions->render(function (\Symfony\Component\HttpKernel\Exception\NotFoundHttpException $e, \Illuminate\Http\Request $request) {
+            if ($request->is('api/*')) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Resource not found',
+                    'errors' => null,
+                    'data' => null,
+                ], 404);
+            }
+        });
+
+        $exceptions->render(function (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e, \Illuminate\Http\Request $request) {
+            if ($request->is('api/*')) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => $e->getMessage() ?: 'Request error',
+                    'errors' => null,
+                    'data' => null,
+                ], $e->getStatusCode(), $e->getHeaders());
+            }
+        });
+
+        $exceptions->render(function (\Throwable $e, \Illuminate\Http\Request $request) {
+            if ($request->is('api/*')) {
+                $message = config('app.debug') ? ($e->getMessage() ?: 'Server Error') : 'Server Error';
+
+                return response()->json([
+                    'status' => 'error',
+                    'message' => $message,
+                    'errors' => null,
+                    'data' => null,
                 ], 500);
             }
         });

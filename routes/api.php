@@ -12,12 +12,16 @@ use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\ReportController;
 
 Route::prefix('v1')->middleware('throttle:api')->group(function () {
-    Route::post('/login', [AuthController::class, 'login']);
-    Route::post('/register', [AuthController::class, 'register']);
+    Route::middleware('throttle:auth')->group(function () {
+        Route::post('/login', [AuthController::class, 'login']);
+        Route::post('/register', [AuthController::class, 'register']);
+    });
 
     Route::middleware('auth:sanctum')->group(function () {
         Route::get('/dashboard', [DashboardController::class, 'index']);
         Route::get('/me', [AuthController::class, 'me']);
+        Route::patch('/me', [AuthController::class, 'updateProfile']);
+        Route::patch('/me/password', [AuthController::class, 'updatePassword']);
         Route::post('/logout', [AuthController::class, 'logout']);
         Route::post('/refresh', [AuthController::class, 'refresh']);
 
@@ -39,6 +43,7 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::apiResource('events', EventController::class);
         Route::apiResource('reservations', ReservationController::class);
         Route::apiResource('tasks', TaskController::class);
+        Route::get('/documents/{document}/download', [\App\Http\Controllers\Api\V1\DocumentController::class, 'download']);
         Route::apiResource('documents', \App\Http\Controllers\Api\V1\DocumentController::class);
 
         // CTO (Compensatory Time Off)
@@ -59,15 +64,17 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             Route::post('/announcements', [AnnouncementController::class, 'store']);
             Route::put('/announcements/{announcement}', [AnnouncementController::class, 'update']);
             Route::delete('/announcements/{announcement}', [AnnouncementController::class, 'destroy']);
-            
-            // Admin CTO Routes
+        });
+
+        // Admin and Manager routes (CTO approval & overview)
+        Route::middleware(\App\Http\Middleware\CheckRole::class.':admin,manager')->group(function () {
             Route::get('/cto/overview', [\App\Http\Controllers\Api\V1\CtoController::class, 'overview']);
             Route::patch('/cto/bulk-status', [\App\Http\Controllers\Api\V1\CtoController::class, 'bulkUpdateStatus']);
             Route::patch('/cto/{id}/status', [\App\Http\Controllers\Api\V1\CtoController::class, 'updateStatus']);
         });
 
-        // Staff and Admin routes
-        Route::middleware(\App\Http\Middleware\CheckRole::class.':staff,admin')->group(function () {
+        // Staff, Manager, and Admin routes
+        Route::middleware(\App\Http\Middleware\CheckRole::class.':staff,manager,admin')->group(function () {
             Route::post('/departments', [\App\Http\Controllers\Api\V1\DepartmentController::class, 'store']);
         });
     });

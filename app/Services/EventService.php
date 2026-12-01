@@ -2,9 +2,15 @@
 
 namespace App\Services;
 
+use App\Mail\ExternalEventInvitationMail;
+use App\Models\User;
+use App\Notifications\EventInvitationNotification;
 use App\Repositories\Contracts\EventRepositoryInterface;
 use Illuminate\Support\Facades\DB;
-use Exception;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Str;
 
 class EventService extends BaseService
 {
@@ -15,125 +21,136 @@ class EventService extends BaseService
         $this->eventRepository = $eventRepository;
     }
 
+    private function pgBoolTrue(): string|bool
+    {
+        return DB::connection()->getDriverName() === 'pgsql' ? 'true' : true;
+    }
+
+    private function assertNoMeetingConflicts(array $taggedUserIds, string $startDate, string $endDate, ?string $excludeEventId = null): void
+    {
+        if (empty($taggedUserIds)) {
+            return;
+        }
+
+        $conflictingUsers = User::whereIn('id', $taggedUserIds)
+            ->whereHas('taggedEvents', function ($query) use ($startDate, $endDate, $excludeEventId) {
+                if ($excludeEventId) {
+                    $query->where('events.id', '!=', $excludeEventId);
+                }
+                $query->where('is_meeting', $this->pgBoolTrue())
+                    ->where('start_date', '<', $endDate)
+                    ->where('end_date', '>', $startDate);
+            })->pluck('first_name')->toArray();
+
+        if (! empty($conflictingUsers)) {
+            $names = implode(', ', $conflictingUsers);
+            throw new \RuntimeException("Schedule conflict: $names already have a meeting scheduled during this time.");
+        }
+    }
+
     public function createEvent(array $data, ?array $taggedUserIds = [])
     {
-        // Conflict detection for meetings
-        if (($data['is_meeting'] ?? false) && !empty($taggedUserIds)) {
-            // Check if any tagged user already has a meeting at this time
-            $conflictingUsers = \App\Models\User::whereIn('id', $taggedUserIds)
-                ->whereHas('taggedEvents', function ($query) use ($data) {
-                    $query->where('is_meeting', true)
-                          ->where(function ($q) use ($data) {
-                              $q->whereBetween('start_date', [$data['start_date'], $data['end_date']])
-                                ->orWhereBetween('end_date', [$data['start_date'], $data['end_date']])
-                                ->orWhere(function ($q2) use ($data) {
-                                    $q2->where('start_date', '<=', $data['start_date'])
-                                       ->where('end_date', '>=', $data['end_date']);
-                                });
-                          });
-                })->pluck('first_name')->toArray();
+        $taggedUserIds = $taggedUserIds ?? [];
 
-            if (!empty($conflictingUsers)) {
-                $names = implode(', ', $conflictingUsers);
-                throw new \Exception("Schedule conflict: $names already have a meeting scheduled during this time.");
-            }
+        if (! empty($data['is_meeting']) && ! empty($taggedUserIds)) {
+            $this->assertNoMeetingConflicts($taggedUserIds, (string) $data['start_date'], (string) $data['end_date']);
         }
 
-        DB::beginTransaction();
-        try {
+        $event = DB::transaction(function () use ($data, $taggedUserIds) {
             $event = $this->eventRepository->create($data);
 
-            if (!empty($taggedUserIds)) {
+            if (! empty($taggedUserIds)) {
                 $syncData = [];
                 foreach ($taggedUserIds as $userId) {
-                    $syncData[$userId] = ['id' => \Illuminate\Support\Str::uuid()->toString()];
+                    $syncData[$userId] = ['id' => Str::uuid()->toString()];
                 }
                 $event->taggedUsers()->sync($syncData);
-
-                // Notify users
-                $users = \App\Models\User::whereIn('id', $taggedUserIds)->get();
-                \Illuminate\Support\Facades\Notification::send($users, new \App\Notifications\EventInvitationNotification($event));
             }
 
-            // Notify external participants
-            if (isset($data['external_participants']) && is_array($data['external_participants']) && !empty($data['external_participants'])) {
-                foreach ($data['external_participants'] as $email) {
-                    \Illuminate\Support\Facades\Mail::to($email)->send(new \App\Mail\ExternalEventInvitationMail($event));
+            return $event->load(['taggedUsers', 'creator']);
+        });
+
+        // Dispatch notifications and external mail after DB commit so mail errors do not roll back the event
+        if (! empty($taggedUserIds)) {
+            $users = User::whereIn('id', $taggedUserIds)->get();
+            try {
+                Notification::send($users, new EventInvitationNotification($event));
+            } catch (\Throwable $e) {
+                Log::warning('Failed to send event invitation notification', ['event_id' => $event->id, 'error' => $e->getMessage()]);
+            }
+        }
+
+        if (! empty($data['external_participants']) && is_array($data['external_participants'])) {
+            foreach ($data['external_participants'] as $email) {
+                try {
+                    Mail::to($email)->queue(new ExternalEventInvitationMail($event));
+                } catch (\Throwable $e) {
+                    Log::warning('Failed to send external event invitation', ['event_id' => $event->id, 'email' => $email, 'error' => $e->getMessage()]);
                 }
             }
-
-            DB::commit();
-            return $event->load('taggedUsers');
-        } catch (Exception $e) {
-            DB::rollBack();
-            throw $e;
         }
+
+        return $event;
     }
 
     public function updateEvent(string $id, array $data, ?array $taggedUserIds = null)
     {
-        // Conflict detection for meetings
-        if (($data['is_meeting'] ?? false) && !empty($taggedUserIds)) {
-            // Check if any tagged user already has a meeting at this time
-            $conflictingUsers = \App\Models\User::whereIn('id', $taggedUserIds)
-                ->whereHas('taggedEvents', function ($query) use ($data, $id) {
-                    $query->where('events.id', '!=', $id)
-                          ->where('is_meeting', true)
-                          ->where(function ($q) use ($data) {
-                              $q->whereBetween('start_date', [$data['start_date'], $data['end_date']])
-                                ->orWhereBetween('end_date', [$data['start_date'], $data['end_date']])
-                                ->orWhere(function ($q2) use ($data) {
-                                    $q2->where('start_date', '<=', $data['start_date'])
-                                       ->where('end_date', '>=', $data['end_date']);
-                                });
-                          });
-                })->pluck('first_name')->toArray();
+        $existingEvent = $this->eventRepository->findOrFail($id);
 
-            if (!empty($conflictingUsers)) {
-                $names = implode(', ', $conflictingUsers);
-                throw new \Exception("Schedule conflict: $names already have a meeting scheduled during this time.");
-            }
+        $effectiveIsMeeting = array_key_exists('is_meeting', $data) ? (bool) $data['is_meeting'] : (bool) $existingEvent->is_meeting;
+        $effectiveStartDate = (string) ($data['start_date'] ?? $existingEvent->start_date);
+        $effectiveEndDate = (string) ($data['end_date'] ?? $existingEvent->end_date);
+        $effectiveTaggedUsers = $taggedUserIds ?? $existingEvent->taggedUsers()->pluck('users.id')->toArray();
+
+        if ($effectiveIsMeeting && ! empty($effectiveTaggedUsers)) {
+            $this->assertNoMeetingConflicts($effectiveTaggedUsers, $effectiveStartDate, $effectiveEndDate, $id);
         }
 
-        DB::beginTransaction();
-        try {
+        $toAdd = [];
+        $event = DB::transaction(function () use ($id, $data, $taggedUserIds, &$toAdd) {
             $this->eventRepository->update($data, $id);
             $event = $this->eventRepository->findOrFail($id);
 
             if ($taggedUserIds !== null) {
                 $existingUserIds = $event->taggedUsers()->pluck('users.id')->toArray();
-                $toAdd = array_diff($taggedUserIds, $existingUserIds);
-                $toRemove = array_diff($existingUserIds, $taggedUserIds);
+                $toAdd = array_values(array_diff($taggedUserIds, $existingUserIds));
+                $toRemove = array_values(array_diff($existingUserIds, $taggedUserIds));
 
-                if (!empty($toRemove)) {
+                if (! empty($toRemove)) {
                     $event->taggedUsers()->detach($toRemove);
                 }
 
-                if (!empty($toAdd)) {
+                if (! empty($toAdd)) {
                     $syncData = [];
                     foreach ($toAdd as $userId) {
-                        $syncData[$userId] = ['id' => \Illuminate\Support\Str::uuid()->toString()];
+                        $syncData[$userId] = ['id' => Str::uuid()->toString()];
                     }
                     $event->taggedUsers()->attach($syncData);
-
-                    // Notify only newly added users
-                    $newUsers = \App\Models\User::whereIn('id', $toAdd)->get();
-                    \Illuminate\Support\Facades\Notification::send($newUsers, new \App\Notifications\EventInvitationNotification($event));
                 }
             }
 
-            // Notify external participants
-            if (isset($data['external_participants']) && is_array($data['external_participants']) && !empty($data['external_participants'])) {
-                foreach ($data['external_participants'] as $email) {
-                    \Illuminate\Support\Facades\Mail::to($email)->send(new \App\Mail\ExternalEventInvitationMail($event));
-                }
-            }
+            return $event->load(['taggedUsers', 'creator']);
+        });
 
-            DB::commit();
-            return $event->load('taggedUsers');
-        } catch (Exception $e) {
-            DB::rollBack();
-            throw $e;
+        if (! empty($toAdd)) {
+            $newUsers = User::whereIn('id', $toAdd)->get();
+            try {
+                Notification::send($newUsers, new EventInvitationNotification($event));
+            } catch (\Throwable $e) {
+                Log::warning('Failed to send event invitation notification on update', ['event_id' => $event->id, 'error' => $e->getMessage()]);
+            }
         }
+
+        if (! empty($data['external_participants']) && is_array($data['external_participants'])) {
+            foreach ($data['external_participants'] as $email) {
+                try {
+                    Mail::to($email)->queue(new ExternalEventInvitationMail($event));
+                } catch (\Throwable $e) {
+                    Log::warning('Failed to send external event invitation on update', ['event_id' => $event->id, 'email' => $email, 'error' => $e->getMessage()]);
+                }
+            }
+        }
+
+        return $event;
     }
 }

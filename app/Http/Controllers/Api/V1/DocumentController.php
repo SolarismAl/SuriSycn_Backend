@@ -9,12 +9,45 @@ use Illuminate\Support\Str;
 
 class DocumentController extends BaseApiController
 {
+    private const MAX_FILE_BYTES = 10485760; // 10 MB
+
+    private const ALLOWED_MIME_TYPES = [
+        'application/pdf' => ['pdf'],
+        'image/jpeg' => ['jpg', 'jpeg'],
+        'image/png' => ['png'],
+        'image/gif' => ['gif'],
+        'image/webp' => ['webp'],
+        'text/plain' => ['txt'],
+        'text/csv' => ['csv'],
+        'application/csv' => ['csv'],
+        'application/msword' => ['doc'],
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document' => ['docx'],
+        'application/vnd.ms-excel' => ['xls'],
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => ['xlsx'],
+        'application/vnd.ms-powerpoint' => ['ppt'],
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation' => ['pptx'],
+    ];
+
+    private function canAccessDocument($user, Document $doc): bool
+    {
+        return $user->isAdmin() || $user->isManager() || $doc->owner_id === $user->id;
+    }
+
     public function index(Request $request)
     {
+        $user = $request->user();
         $parentId = $request->query('parent_id');
         $query = Document::with('owner')->orderBy('type', 'desc')->orderBy('name', 'asc');
 
+        if (! ($user->isAdmin() || $user->isManager())) {
+            $query->where('owner_id', $user->id);
+        }
+
         if ($parentId) {
+            $parent = Document::findOrFail($parentId);
+            if (! $this->canAccessDocument($user, $parent)) {
+                return $this->errorResponse('Unauthorized to view this folder.', 403);
+            }
             $query->where('parent_id', $parentId);
         } else {
             $query->whereNull('parent_id');
@@ -23,7 +56,7 @@ class DocumentController extends BaseApiController
         $documents = $query->get()->map(function ($doc) {
             $data = $doc->toArray();
             if ($doc->file_path) {
-                $data['url'] = Storage::url($doc->file_path);
+                $data['url'] = '/documents/' . $doc->id . '/download';
             }
             return $data;
         });
@@ -31,66 +64,146 @@ class DocumentController extends BaseApiController
         return $this->successResponse($documents, 'Documents retrieved');
     }
 
+    public function show(Request $request, string $id)
+    {
+        $doc = Document::with('owner')->findOrFail($id);
+        if (! $this->canAccessDocument($request->user(), $doc)) {
+            return $this->errorResponse('Unauthorized to view this document.', 403);
+        }
+
+        $data = $doc->toArray();
+        if ($doc->file_path) {
+            $data['url'] = '/documents/' . $doc->id . '/download';
+        }
+
+        return $this->successResponse($data, 'Document retrieved');
+    }
+
+    public function download(Request $request, string $id)
+    {
+        $doc = Document::findOrFail($id);
+        if (! $this->canAccessDocument($request->user(), $doc)) {
+            return $this->errorResponse('Unauthorized to download this document.', 403);
+        }
+
+        if ($doc->type === 'folder' || ! $doc->file_path) {
+            return $this->errorResponse('Requested item is not a downloadable file.', 400);
+        }
+
+        if (Storage::disk('local')->exists($doc->file_path)) {
+            return Storage::disk('local')->download($doc->file_path, $doc->name);
+        }
+
+        // Backward compatibility for files previously stored on the public disk
+        if (Storage::disk('public')->exists($doc->file_path)) {
+            return Storage::disk('public')->download($doc->file_path, $doc->name);
+        }
+
+        return $this->errorResponse('File not found on storage.', 404);
+    }
+
     public function store(Request $request)
     {
+        $user = $request->user();
         $isFolder = filter_var($request->input('is_folder'), FILTER_VALIDATE_BOOLEAN);
         $parentId = $request->input('parent_id');
 
+        if ($parentId) {
+            $parent = Document::findOrFail($parentId);
+            if ($parent->type !== 'folder') {
+                return $this->errorResponse('Parent must be a folder.', 422);
+            }
+            if (! $this->canAccessDocument($user, $parent)) {
+                return $this->errorResponse('Unauthorized to add items to this folder.', 403);
+            }
+        }
+
         if ($isFolder) {
-            $request->validate([
+            $validated = $request->validate([
                 'name' => 'required|string|max:255',
                 'parent_id' => 'nullable|uuid|exists:documents,id',
             ]);
             $doc = Document::create([
-                'name' => $request->name,
+                'name' => trim($validated['name']),
                 'type' => 'folder',
                 'parent_id' => $parentId,
-                'owner_id' => $request->user()->id,
+                'owner_id' => $user->id,
             ]);
+            $doc->load('owner');
             return $this->successResponse($doc, 'Folder created', 201);
         }
 
         if ($request->has('file_data')) {
-            $request->validate([
-                'file_name' => 'required|string',
+            $validated = $request->validate([
+                'file_name' => 'required|string|max:255',
                 'file_data' => 'required|string',
-                'file_size' => 'required|integer|max:10485760', // 10MB max
                 'parent_id' => 'nullable|uuid|exists:documents,id',
             ]);
 
-            $originalName = $request->input('file_name');
-            $size = $request->input('file_size');
-            $base64Data = $request->input('file_data');
-            
-            // Extract mime and data
-            list($type, $data) = explode(';', $base64Data);
-            list(, $data)      = explode(',', $data);
-            $data = base64_decode($data);
-            
-            $mime = str_replace('data:', '', $type);
-            $docType = 'other';
-            if (str_contains($mime, 'pdf')) $docType = 'pdf';
-            elseif (str_contains($mime, 'image')) $docType = 'image';
-            elseif (str_contains($mime, 'spreadsheet') || str_contains($mime, 'excel') || str_contains($mime, 'csv')) $docType = 'sheet';
-            elseif (str_contains($mime, 'word') || str_contains($mime, 'document')) $docType = 'doc';
+            $base64Data = $validated['file_data'];
+            if (! preg_match('/^data:([a-zA-Z0-9.+_-]+\/[a-zA-Z0-9.+_-]+);base64,(.+)$/s', $base64Data, $matches)) {
+                return $this->errorResponse('Invalid file data URI format.', 422);
+            }
 
-            // Generate a unique filename
-            $filename = Str::uuid() . '_' . $originalName;
-            $path = 'documents/' . $filename;
-            
-            Storage::disk('public')->put($path, $data);
+            $declaredMime = strtolower($matches[1]);
+            $decoded = base64_decode($matches[2], true);
+
+            if ($decoded === false || $decoded === '') {
+                return $this->errorResponse('Invalid or empty base64 file payload.', 422);
+            }
+
+            $actualSize = strlen($decoded);
+            if ($actualSize > self::MAX_FILE_BYTES) {
+                return $this->errorResponse('File size exceeds the 10MB maximum limit.', 422);
+            }
+
+            $finfo = new \finfo(FILEINFO_MIME_TYPE);
+            $detectedMime = strtolower((string) $finfo->buffer($decoded));
+            $mime = isset(self::ALLOWED_MIME_TYPES[$detectedMime]) ? $detectedMime : $declaredMime;
+
+            if (! isset(self::ALLOWED_MIME_TYPES[$mime])) {
+                return $this->errorResponse('Unsupported or disallowed file type.', 422);
+            }
+
+            $rawName = basename(str_replace(['\\', "\0"], ['/', ''], $validated['file_name']));
+            $extension = strtolower(pathinfo($rawName, PATHINFO_EXTENSION));
+            $allowedExtensions = self::ALLOWED_MIME_TYPES[$mime];
+            if (! $extension || ! in_array($extension, $allowedExtensions, true)) {
+                $extension = $allowedExtensions[0];
+            }
+
+            $baseName = pathinfo($rawName, PATHINFO_FILENAME);
+            $safeDisplayBase = preg_replace('/[^\w.\- ]+/', '_', $baseName) ?: 'document';
+            $displayName = Str::limit($safeDisplayBase, 200, '') . '.' . $extension;
+
+            $docType = 'other';
+            if ($mime === 'application/pdf') {
+                $docType = 'pdf';
+            } elseif (str_starts_with($mime, 'image/')) {
+                $docType = 'image';
+            } elseif (str_contains($mime, 'spreadsheet') || str_contains($mime, 'excel') || str_contains($mime, 'csv')) {
+                $docType = 'sheet';
+            } elseif (str_contains($mime, 'word') || str_contains($mime, 'msword')) {
+                $docType = 'doc';
+            }
+
+            $storageFilename = Str::uuid() . '.' . $extension;
+            $path = 'documents/' . $storageFilename;
+
+            Storage::disk('local')->put($path, $decoded);
 
             $doc = Document::create([
-                'name' => $originalName,
+                'name' => $displayName,
                 'type' => $docType,
                 'file_path' => $path,
-                'size' => $size,
+                'size' => $actualSize,
                 'parent_id' => $parentId,
-                'owner_id' => $request->user()->id,
+                'owner_id' => $user->id,
             ]);
-            
+            $doc->load('owner');
+
             $docData = $doc->toArray();
-            $docData['url'] = Storage::url($path);
+            $docData['url'] = '/documents/' . $doc->id . '/download';
 
             return $this->successResponse($docData, 'File uploaded', 201);
         }
@@ -100,19 +213,28 @@ class DocumentController extends BaseApiController
 
     public function update(Request $request, string $id)
     {
-        $request->validate([
-            'name' => 'required|string|max:255'
+        $validated = $request->validate([
+            'name' => 'required|string|max:255',
         ]);
 
         $doc = Document::findOrFail($id);
-        $doc->update(['name' => $request->name]);
+        if (! $this->canAccessDocument($request->user(), $doc)) {
+            return $this->errorResponse('Unauthorized to update this document.', 403);
+        }
+
+        $doc->update(['name' => trim($validated['name'])]);
+        $doc->load('owner');
 
         return $this->successResponse($doc, 'Document renamed');
     }
 
-    public function destroy(string $id)
+    public function destroy(Request $request, string $id)
     {
         $doc = Document::findOrFail($id);
+        if (! $this->canAccessDocument($request->user(), $doc)) {
+            return $this->errorResponse('Unauthorized to delete this document.', 403);
+        }
+
         $this->deleteRecursive($doc);
         return $this->successResponse(null, 'Document deleted');
     }
@@ -125,8 +247,13 @@ class DocumentController extends BaseApiController
                 $this->deleteRecursive($child);
             }
         } else {
-            if ($doc->file_path && Storage::disk('public')->exists($doc->file_path)) {
-                Storage::disk('public')->delete($doc->file_path);
+            if ($doc->file_path) {
+                if (Storage::disk('local')->exists($doc->file_path)) {
+                    Storage::disk('local')->delete($doc->file_path);
+                }
+                if (Storage::disk('public')->exists($doc->file_path)) {
+                    Storage::disk('public')->delete($doc->file_path);
+                }
             }
         }
         $doc->delete();

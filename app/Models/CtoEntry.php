@@ -2,13 +2,13 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Model;
-
+use App\Traits\LogsActivity;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use Illuminate\Database\Eloquent\Model;
 
 class CtoEntry extends Model
 {
-    use HasUuids;
+    use HasUuids, LogsActivity;
 
     protected $fillable = [
         'user_id',
@@ -40,5 +40,10 @@ class CtoEntry extends Model
     public function officeOrder()
     {
         return $this->belongsTo(OfficeOrder::class);
+    }
+
+    public function allocations()
+    {
+        return $this->hasMany(CtoEntryAllocation::class);
     }
 }

@@ -2,35 +2,51 @@
 
 namespace App\Http\Controllers\Api\V1;
 
-use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
-use App\Models\Task;
 use App\Models\Reservation;
-use App\Models\User;
-use Illuminate\Support\Facades\Response;
+use App\Models\Task;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
+use Illuminate\Http\Request;
 
-class ReportController extends Controller
+class ReportController extends BaseApiController
 {
     /**
      * Ensure the user is an admin or manager before allowing report generation.
      */
-    private function checkAccess(Request $request)
+    private function checkAccess(Request $request): void
     {
         $user = $request->user();
-        if (!$user || !in_array($user->role, ['admin', 'manager'])) {
+        if (! $user || (! $user->isAdmin() && ! $user->isManager())) {
             abort(403, 'Unauthorized access to reports.');
         }
+    }
+
+    /**
+     * Neutralize CSV/spreadsheet formula injection on untrusted cell values.
+     */
+    private function sanitizeCsvCell(mixed $value): string
+    {
+        $str = (string) ($value ?? '');
+        if ($str !== '' && preg_match('/^[=+\-@\t\r]/', $str)) {
+            return "'" . $str;
+        }
+
+        return $str;
     }
 
     public function exportTasks(Request $request)
     {
         $this->checkAccess($request);
 
-        $startDate = $request->query('start_date');
-        $endDate = $request->query('end_date');
-        $format = $request->query('format', 'csv');
+        $validated = $request->validate([
+            'start_date' => 'nullable|date',
+            'end_date' => 'nullable|date|after_or_equal:start_date',
+            'format' => 'nullable|in:csv,pdf',
+        ]);
+
+        $startDate = $validated['start_date'] ?? null;
+        $endDate = $validated['end_date'] ?? null;
+        $format = $validated['format'] ?? 'csv';
 
         $query = Task::with(['assignee', 'creator']);
 
@@ -48,13 +64,12 @@ class ReportController extends Controller
             return $pdf->download('tasks_report.pdf');
         }
 
-        // CSV Export fallback
         $headers = [
-            "Content-type"        => "text/csv",
-            "Content-Disposition" => "attachment; filename=tasks_report.csv",
-            "Pragma"              => "no-cache",
-            "Cache-Control"       => "must-revalidate, post-check=0, pre-check=0",
-            "Expires"             => "0"
+            'Content-Type'        => 'text/csv; charset=utf-8',
+            'Content-Disposition' => 'attachment; filename="tasks_report.csv"',
+            'Pragma'              => 'no-cache',
+            'Cache-Control'       => 'must-revalidate, post-check=0, pre-check=0',
+            'Expires'             => '0',
         ];
 
         $callback = function () use ($tasks) {
@@ -62,15 +77,18 @@ class ReportController extends Controller
             fputcsv($file, ['Task Number', 'Title', 'Status', 'Priority', 'Assigned To', 'Created By', 'Created At', 'Due Date']);
 
             foreach ($tasks as $task) {
+                $assigneeName = $task->assignee ? $task->assignee->first_name . ' ' . $task->assignee->last_name : 'Unassigned';
+                $creatorName = $task->creator ? $task->creator->first_name . ' ' . $task->creator->last_name : 'System';
+
                 fputcsv($file, [
-                    $task->task_number,
-                    $task->title,
-                    $task->status,
-                    $task->priority,
-                    $task->assignee ? $task->assignee->first_name . ' ' . $task->assignee->last_name : 'Unassigned',
-                    $task->creator ? $task->creator->first_name . ' ' . $task->creator->last_name : 'System',
+                    $this->sanitizeCsvCell($task->task_number),
+                    $this->sanitizeCsvCell($task->title),
+                    $this->sanitizeCsvCell($task->status),
+                    $this->sanitizeCsvCell($task->priority),
+                    $this->sanitizeCsvCell($assigneeName),
+                    $this->sanitizeCsvCell($creatorName),
                     $task->created_at->format('Y-m-d H:i'),
-                    $task->due_date ? Carbon::parse($task->due_date)->format('Y-m-d') : 'N/A'
+                    $task->due_date ? Carbon::parse($task->due_date)->format('Y-m-d') : 'N/A',
                 ]);
             }
             fclose($file);
@@ -83,9 +101,15 @@ class ReportController extends Controller
     {
         $this->checkAccess($request);
 
-        $startDate = $request->query('start_date');
-        $endDate = $request->query('end_date');
-        $format = $request->query('format', 'csv');
+        $validated = $request->validate([
+            'start_date' => 'nullable|date',
+            'end_date' => 'nullable|date|after_or_equal:start_date',
+            'format' => 'nullable|in:csv,pdf',
+        ]);
+
+        $startDate = $validated['start_date'] ?? null;
+        $endDate = $validated['end_date'] ?? null;
+        $format = $validated['format'] ?? 'csv';
 
         $query = Reservation::query();
 
@@ -103,13 +127,12 @@ class ReportController extends Controller
             return $pdf->download('reservations_report.pdf');
         }
 
-        // CSV Export fallback
         $headers = [
-            "Content-type"        => "text/csv",
-            "Content-Disposition" => "attachment; filename=reservations_report.csv",
-            "Pragma"              => "no-cache",
-            "Cache-Control"       => "must-revalidate, post-check=0, pre-check=0",
-            "Expires"             => "0"
+            'Content-Type'        => 'text/csv; charset=utf-8',
+            'Content-Disposition' => 'attachment; filename="reservations_report.csv"',
+            'Pragma'              => 'no-cache',
+            'Cache-Control'       => 'must-revalidate, post-check=0, pre-check=0',
+            'Expires'             => '0',
         ];
 
         $callback = function () use ($reservations) {
@@ -118,12 +141,12 @@ class ReportController extends Controller
 
             foreach ($reservations as $res) {
                 fputcsv($file, [
-                    $res->id,
-                    $res->room_name,
+                    $this->sanitizeCsvCell($res->id),
+                    $this->sanitizeCsvCell($res->room_name),
                     Carbon::parse($res->start_time)->format('Y-m-d H:i'),
                     Carbon::parse($res->end_time)->format('Y-m-d H:i'),
-                    $res->status,
-                    $res->created_at->format('Y-m-d H:i')
+                    $this->sanitizeCsvCell($res->status),
+                    $res->created_at->format('Y-m-d H:i'),
                 ]);
             }
             fclose($file);

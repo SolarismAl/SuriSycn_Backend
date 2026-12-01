@@ -36,12 +36,16 @@ class Task extends Model
 
         static::creating(function ($task) {
             if (empty($task->task_number)) {
-                $lastTask = static::whereNotNull('task_number')->orderBy('task_number', 'desc')->first();
-                $lastNumber = 0;
-                if ($lastTask && preg_match('/TSK-(\d+)/', $lastTask->task_number, $matches)) {
-                    $lastNumber = (int)$matches[1];
-                }
-                $task->task_number = 'TSK-' . str_pad($lastNumber + 1, 4, '0', STR_PAD_LEFT);
+                $maxNumber = static::whereNotNull('task_number')
+                    ->pluck('task_number')
+                    ->reduce(function (int $carry, string $taskNumber): int {
+                        if (preg_match('/TSK-(\d+)/', $taskNumber, $matches)) {
+                            return max($carry, (int) $matches[1]);
+                        }
+                        return $carry;
+                    }, 0);
+
+                $task->task_number = 'TSK-' . str_pad((string) ($maxNumber + 1), 4, '0', STR_PAD_LEFT);
             }
         });
     }

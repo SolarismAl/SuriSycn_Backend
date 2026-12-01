@@ -28,14 +28,8 @@ class EventRepository extends BaseRepository implements EventRepositoryInterface
 
     public function findConflictingEvents(string $startDate, string $endDate, ?string $excludeEventId = null): Collection
     {
-        $query = $this->model->where(function ($query) use ($startDate, $endDate) {
-            $query->whereBetween('start_date', [$startDate, $endDate])
-                  ->orWhereBetween('end_date', [$startDate, $endDate])
-                  ->orWhere(function ($q) use ($startDate, $endDate) {
-                      $q->where('start_date', '<=', $startDate)
-                        ->where('end_date', '>=', $endDate);
-                  });
-        });
+        $query = $this->model->where('start_date', '<', $endDate)
+            ->where('end_date', '>', $startDate);
 
         if ($excludeEventId) {
             $query->where('id', '!=', $excludeEventId);

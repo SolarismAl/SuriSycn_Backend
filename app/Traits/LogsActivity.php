@@ -42,11 +42,27 @@ trait LogsActivity
             return;
         }
 
+        if (is_array($metadata)) {
+            $sensitiveKeys = ['password', 'remember_token', 'file_data'];
+            $sanitize = function (array $items) use (&$sanitize, $sensitiveKeys): array {
+                foreach ($sensitiveKeys as $key) {
+                    unset($items[$key]);
+                }
+                foreach ($items as $k => $v) {
+                    if (is_array($v)) {
+                        $items[$k] = $sanitize($v);
+                    }
+                }
+                return $items;
+            };
+            $metadata = $sanitize($metadata);
+        }
+
         AuditLog::create([
             'user_id' => Auth::id(),
             'action' => $action,
             'module' => class_basename($this),
-            'metadata' => $metadata ? json_encode($metadata) : null
+            'metadata' => $metadata,
         ]);
     }
 }

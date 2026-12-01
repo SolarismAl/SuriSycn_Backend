@@ -4,15 +4,16 @@ namespace App\Models;
 
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Database\Factories\UserFactory;
-use Illuminate\Database\Eloquent\Factories\HasFactory;
+use App\Traits\LogsActivity;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Laravel\Sanctum\HasApiTokens;
 
 class User extends Authenticatable
 {
-    use HasApiTokens, HasFactory, Notifiable, HasUuids;
+    use HasApiTokens, HasFactory, Notifiable, HasUuids, LogsActivity;
 
     /**
      * The attributes that are mass assignable.
@@ -24,7 +25,6 @@ class User extends Authenticatable
         'last_name',
         'email',
         'password',
-        'role',
         'avatar',
         'department_id',
     ];
@@ -54,11 +54,29 @@ class User extends Authenticatable
 
     public function isAdmin(): bool
     {
-        return $this->role === 'admin';
+        return $this->role === \App\Enums\Role::ADMIN->value;
     }
 
     public function isManager(): bool
     {
-        return $this->role === 'manager';
+        return $this->role === \App\Enums\Role::MANAGER->value;
+    }
+
+    public function isStaff(): bool
+    {
+        return $this->role === \App\Enums\Role::STAFF->value;
+    }
+
+    public function department()
+    {
+        return $this->belongsTo(Department::class);
+    }
+
+    public function taggedEvents()
+    {
+        return $this->belongsToMany(Event::class, 'event_user_tags')
+            ->using(EventUserTag::class)
+            ->withPivot('id', 'status')
+            ->withTimestamps();
     }
 }
