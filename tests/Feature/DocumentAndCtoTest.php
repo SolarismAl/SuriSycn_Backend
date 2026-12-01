@@ -194,4 +194,58 @@ class DocumentAndCtoTest extends TestCase
         $this->assertEquals(0.0, (float) $byOrder[$orderAId]['available_hours']);
         $this->assertEquals(0.0, (float) $byOrder[$orderBId]['available_hours']);
     }
+
+    public function test_office_order_alternating_ot_dates_calculates_exact_hours_and_enforces_dates(): void
+    {
+        $manager = User::factory()->create(['role' => 'manager']);
+        $employee = User::factory()->create(['role' => 'user']);
+
+        // Alternating dates: Mon 2026-11-02 (1.0x), Wed 2026-11-04 (Holiday 1.5x), Sat 2026-11-07 (Weekend 1.5x)
+        // Daily net = 4.0 hrs -> 4*(1.0 + 1.5 + 1.5) = 16.0 CTO hrs (NOT 6 consecutive days!)
+        $res = $this->actingAs($manager)
+            ->postJson('/api/v1/office-orders', [
+                'memo_number' => 'OO-2026-ALT',
+                'subject' => 'Alternating Skeletal Schedule',
+                'date_issued' => '2026-11-01',
+                'valid_from' => '2026-11-02',
+                'valid_until' => '2027-11-07',
+                'ot_schedule_mode' => 'custom_dates',
+                'ot_dates' => ['2026-11-02', '2026-11-04', '2026-11-07'],
+                'ot_holiday_dates' => ['2026-11-04'],
+                'ot_start_time' => '17:00',
+                'ot_end_time' => '21:00',
+                'break_minutes' => 0,
+                'is_holiday' => false,
+                'is_active' => true,
+                'user_ids' => [$employee->id],
+            ])
+            ->assertCreated();
+
+        $orderId = $res->json('data.id');
+        $this->assertEquals('custom_dates', $res->json('data.ot_schedule_mode'));
+        $this->assertEquals(['2026-11-02', '2026-11-04', '2026-11-07'], $res->json('data.ot_dates'));
+        $this->assertEquals(16.0, (float) $res->json('data.estimated_cto_hours'));
+
+        // Logging OT on an unscheduled gap date (2026-11-03) must fail
+        $this->actingAs($employee)
+            ->postJson('/api/v1/cto', [
+                'type' => 'earned',
+                'office_order_id' => $orderId,
+                'date' => '2026-11-03',
+                'hours' => 4.0,
+                'reason' => 'Unauthorized off-day',
+            ])
+            ->assertStatus(400);
+
+        // Logging OT on an authorized alternating date (2026-11-04) succeeds
+        $this->actingAs($employee)
+            ->postJson('/api/v1/cto', [
+                'type' => 'earned',
+                'office_order_id' => $orderId,
+                'date' => '2026-11-04',
+                'hours' => 6.0,
+                'reason' => 'Authorized alternating holiday shift',
+            ])
+            ->assertCreated();
+    }
 }

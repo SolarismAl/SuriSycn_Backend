@@ -38,18 +38,70 @@ class CtoCalculationService
     }
 
     /**
-     * Calculate accumulated CTO hours across an OT date range (1.5x weekends/holidays, 1.0x weekdays).
+     * Deduplicate and sort YYYY-MM-DD schedule dates cleanly.
+     *
+     * @param  array<int, string>|null  $dates
+     * @return array<int, string>
+     */
+    public function normalizeOtDates(?array $dates): array
+    {
+        if (empty($dates)) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($dates as $date) {
+            if (! is_string($date) || trim($date) === '') {
+                continue;
+            }
+            $normalized[] = Carbon::parse($date)->format('Y-m-d');
+        }
+
+        $unique = array_values(array_unique($normalized));
+        sort($unique);
+
+        return array_slice($unique, 0, 120);
+    }
+
+    /**
+     * Calculate accumulated CTO hours across an OT date range or explicit list of dates
+     * (1.5x weekends/holidays, 1.0x weekdays).
      */
     public function calculateAccumulatedCtoHours(
-        string $startDate,
-        string $endDate,
+        ?string $startDate,
+        ?string $endDate,
         float $dailyHours,
-        bool $isHoliday = false
+        bool $isHoliday = false,
+        ?array $otDates = null,
+        ?array $holidayDates = null
     ): float {
+        if ($dailyHours <= 0) {
+            return 0.0;
+        }
+
+        $holidayLookup = array_flip($this->normalizeOtDates($holidayDates));
+        $normalizedDates = $this->normalizeOtDates($otDates);
+
+        if (! empty($normalizedDates)) {
+            $total = 0.0;
+            foreach ($normalizedDates as $dateStr) {
+                $curr = Carbon::parse($dateStr)->startOfDay();
+                $isSpecial = $curr->isWeekend() || $isHoliday || isset($holidayLookup[$dateStr]);
+                $multiplier = $isSpecial ? 1.5 : 1.0;
+                $total += $dailyHours * $multiplier;
+            }
+
+            return round($total, 2);
+        }
+
+        if (! $startDate || ! $endDate) {
+            return 0.0;
+        }
+
         $curr = Carbon::parse($startDate)->startOfDay();
         $end = Carbon::parse($endDate)->startOfDay();
 
-        if ($curr->gt($end) || $dailyHours <= 0) {
+        if ($curr->gt($end)) {
             return 0.0;
         }
 
@@ -57,7 +109,9 @@ class CtoCalculationService
         $days = 0;
 
         while ($curr->lte($end) && $days < 90) {
-            $multiplier = ($curr->isWeekend() || $isHoliday) ? 1.5 : 1.0;
+            $dateStr = $curr->format('Y-m-d');
+            $isSpecial = $curr->isWeekend() || $isHoliday || isset($holidayLookup[$dateStr]);
+            $multiplier = $isSpecial ? 1.5 : 1.0;
             $total += $dailyHours * $multiplier;
             $curr->addDay();
             $days++;

@@ -7,6 +7,7 @@ use App\Services\CtoCalculationService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class OfficeOrderController extends BaseApiController
 {
@@ -80,10 +81,12 @@ class OfficeOrderController extends BaseApiController
     {
         $otStartDate = $data['ot_start_date'] ?? null;
         $otEndDate = $data['ot_end_date'] ?? $otStartDate;
+        $otDates = $this->ctoService->normalizeOtDates($data['ot_dates'] ?? null);
+        $otHolidayDates = $this->ctoService->normalizeOtDates($data['ot_holiday_dates'] ?? null);
         $otStartTime = $data['ot_start_time'] ?? null;
         $otEndTime = $data['ot_end_time'] ?? null;
 
-        if (! $otStartDate || ! $otEndDate || ! $otStartTime || ! $otEndTime) {
+        if ((empty($otDates) && (! $otStartDate || ! $otEndDate)) || ! $otStartTime || ! $otEndTime) {
             return null;
         }
 
@@ -98,11 +101,40 @@ class OfficeOrderController extends BaseApiController
         }
 
         return $this->ctoService->calculateAccumulatedCtoHours(
-            (string) $otStartDate,
-            (string) $otEndDate,
+            $otStartDate ? (string) $otStartDate : null,
+            $otEndDate ? (string) $otEndDate : null,
             $dailyHours,
-            (bool) ($data['is_holiday'] ?? false)
+            (bool) ($data['is_holiday'] ?? false),
+            ! empty($otDates) ? $otDates : null,
+            ! empty($otHolidayDates) ? $otHolidayDates : null
         );
+    }
+
+    private function normalizeOtSchedulePayload(array $schedule): array
+    {
+        $mode = $schedule['ot_schedule_mode'] ?? 'consecutive';
+        $holidayDates = $this->ctoService->normalizeOtDates($schedule['ot_holiday_dates'] ?? null);
+        $schedule['ot_holiday_dates'] = ! empty($holidayDates) ? $holidayDates : null;
+        $schedule['ot_schedule_mode'] = $mode;
+
+        if ($mode !== 'consecutive') {
+            $otDates = $this->ctoService->normalizeOtDates($schedule['ot_dates'] ?? null);
+            if (empty($otDates)) {
+                throw ValidationException::withMessages([
+                    'ot_dates' => ['Please select at least one overtime date for this schedule mode.'],
+                ]);
+            }
+            $schedule['ot_dates'] = $otDates;
+            $schedule['ot_start_date'] = $otDates[0];
+            $schedule['ot_end_date'] = $otDates[count($otDates) - 1];
+        } else {
+            $schedule['ot_dates'] = null;
+            if (! empty($schedule['ot_start_date']) && empty($schedule['ot_end_date'])) {
+                $schedule['ot_end_date'] = $schedule['ot_start_date'];
+            }
+        }
+
+        return $schedule;
     }
 
     public function store(Request $request)
@@ -120,41 +152,46 @@ class OfficeOrderController extends BaseApiController
             'valid_until' => 'required|date|after_or_equal:valid_from',
             'ot_start_date' => 'nullable|date',
             'ot_end_date' => 'nullable|date|after_or_equal:ot_start_date',
+            'ot_schedule_mode' => 'nullable|string|in:consecutive,custom_dates,weekly_pattern',
+            'ot_dates' => 'nullable|array|max:120',
+            'ot_dates.*' => 'date_format:Y-m-d',
             'ot_start_time' => 'nullable|date_format:H:i',
             'ot_end_time' => 'nullable|date_format:H:i|after:ot_start_time',
             'break_minutes' => 'nullable|integer|min:0|max:240',
             'is_holiday' => 'nullable|boolean',
+            'ot_holiday_dates' => 'nullable|array|max:120',
+            'ot_holiday_dates.*' => 'date_format:Y-m-d',
             'is_active' => 'boolean',
             'user_ids' => 'required|array',
             'user_ids.*' => 'exists:users,id',
         ]);
 
-        if (! empty($validated['ot_start_date']) && empty($validated['ot_end_date'])) {
-            $validated['ot_end_date'] = $validated['ot_start_date'];
-        }
+        $normalized = $this->normalizeOtSchedulePayload($validated);
+        $estimatedHours = $this->resolveEstimatedHours($normalized);
 
-        $estimatedHours = $this->resolveEstimatedHours($validated);
-
-        $order = DB::transaction(function () use ($validated, $estimatedHours, $request) {
+        $order = DB::transaction(function () use ($normalized, $estimatedHours, $request) {
             $order = OfficeOrder::create([
-                'memo_number' => $validated['memo_number'] ?? null,
-                'subject' => $validated['subject'],
-                'description' => $validated['description'] ?? null,
-                'date_issued' => $validated['date_issued'],
-                'valid_from' => $validated['valid_from'],
-                'valid_until' => $validated['valid_until'],
-                'ot_start_date' => $validated['ot_start_date'] ?? null,
-                'ot_end_date' => $validated['ot_end_date'] ?? null,
-                'ot_start_time' => $validated['ot_start_time'] ?? null,
-                'ot_end_time' => $validated['ot_end_time'] ?? null,
-                'break_minutes' => (int) ($validated['break_minutes'] ?? 0),
-                'is_holiday' => (bool) ($validated['is_holiday'] ?? false),
+                'memo_number' => $normalized['memo_number'] ?? null,
+                'subject' => $normalized['subject'],
+                'description' => $normalized['description'] ?? null,
+                'date_issued' => $normalized['date_issued'],
+                'valid_from' => $normalized['valid_from'],
+                'valid_until' => $normalized['valid_until'],
+                'ot_start_date' => $normalized['ot_start_date'] ?? null,
+                'ot_end_date' => $normalized['ot_end_date'] ?? null,
+                'ot_schedule_mode' => $normalized['ot_schedule_mode'],
+                'ot_dates' => $normalized['ot_dates'],
+                'ot_start_time' => $normalized['ot_start_time'] ?? null,
+                'ot_end_time' => $normalized['ot_end_time'] ?? null,
+                'break_minutes' => (int) ($normalized['break_minutes'] ?? 0),
+                'is_holiday' => (bool) ($normalized['is_holiday'] ?? false),
+                'ot_holiday_dates' => $normalized['ot_holiday_dates'],
                 'estimated_cto_hours' => $estimatedHours,
-                'is_active' => $validated['is_active'] ?? true,
+                'is_active' => $normalized['is_active'] ?? true,
                 'created_by' => $request->user()->id,
             ]);
 
-            $order->users()->sync($validated['user_ids']);
+            $order->users()->sync($normalized['user_ids']);
 
             return $order;
         });
@@ -179,10 +216,15 @@ class OfficeOrderController extends BaseApiController
             'valid_until' => 'sometimes|date',
             'ot_start_date' => 'nullable|date',
             'ot_end_date' => 'nullable|date',
+            'ot_schedule_mode' => 'nullable|string|in:consecutive,custom_dates,weekly_pattern',
+            'ot_dates' => 'nullable|array|max:120',
+            'ot_dates.*' => 'date_format:Y-m-d',
             'ot_start_time' => 'nullable|date_format:H:i',
             'ot_end_time' => 'nullable|date_format:H:i',
             'break_minutes' => 'nullable|integer|min:0|max:240',
             'is_holiday' => 'nullable|boolean',
+            'ot_holiday_dates' => 'nullable|array|max:120',
+            'ot_holiday_dates.*' => 'date_format:Y-m-d',
             'is_active' => 'boolean',
             'user_ids' => 'sometimes|array',
             'user_ids.*' => 'exists:users,id',
@@ -197,24 +239,34 @@ class OfficeOrderController extends BaseApiController
         $mergedSchedule = [
             'ot_start_date' => array_key_exists('ot_start_date', $validated) ? $validated['ot_start_date'] : $order->ot_start_date?->format('Y-m-d'),
             'ot_end_date' => array_key_exists('ot_end_date', $validated) ? $validated['ot_end_date'] : $order->ot_end_date?->format('Y-m-d'),
+            'ot_schedule_mode' => array_key_exists('ot_schedule_mode', $validated) ? ($validated['ot_schedule_mode'] ?? 'consecutive') : ($order->ot_schedule_mode ?? 'consecutive'),
+            'ot_dates' => array_key_exists('ot_dates', $validated) ? $validated['ot_dates'] : $order->ot_dates,
             'ot_start_time' => array_key_exists('ot_start_time', $validated) ? $validated['ot_start_time'] : $order->ot_start_time,
             'ot_end_time' => array_key_exists('ot_end_time', $validated) ? $validated['ot_end_time'] : $order->ot_end_time,
             'break_minutes' => $validated['break_minutes'] ?? $order->break_minutes,
             'is_holiday' => array_key_exists('is_holiday', $validated) ? (bool) $validated['is_holiday'] : (bool) $order->is_holiday,
+            'ot_holiday_dates' => array_key_exists('ot_holiday_dates', $validated) ? $validated['ot_holiday_dates'] : $order->ot_holiday_dates,
         ];
 
-        if ($mergedSchedule['ot_start_date'] && $mergedSchedule['ot_end_date']) {
-            if (Carbon::parse($mergedSchedule['ot_end_date'])->lt(Carbon::parse($mergedSchedule['ot_start_date']))) {
+        $normalizedSchedule = $this->normalizeOtSchedulePayload($mergedSchedule);
+
+        if ($normalizedSchedule['ot_start_date'] && $normalizedSchedule['ot_end_date']) {
+            if (Carbon::parse($normalizedSchedule['ot_end_date'])->lt(Carbon::parse($normalizedSchedule['ot_start_date']))) {
                 return $this->errorResponse('The OT end date must be after or equal to the OT start date.', 422);
             }
         }
-        if ($mergedSchedule['ot_start_time'] && $mergedSchedule['ot_end_time']) {
-            if ($this->ctoService->calculateDailyHours($mergedSchedule['ot_start_time'], $mergedSchedule['ot_end_time'], 0) === null) {
+        if ($normalizedSchedule['ot_start_time'] && $normalizedSchedule['ot_end_time']) {
+            if ($this->ctoService->calculateDailyHours($normalizedSchedule['ot_start_time'], $normalizedSchedule['ot_end_time'], 0) === null) {
                 return $this->errorResponse('The OT end time must be after the OT start time.', 422);
             }
         }
 
-        $validated['estimated_cto_hours'] = $this->resolveEstimatedHours($mergedSchedule);
+        $validated['ot_schedule_mode'] = $normalizedSchedule['ot_schedule_mode'];
+        $validated['ot_dates'] = $normalizedSchedule['ot_dates'];
+        $validated['ot_start_date'] = $normalizedSchedule['ot_start_date'];
+        $validated['ot_end_date'] = $normalizedSchedule['ot_end_date'];
+        $validated['ot_holiday_dates'] = $normalizedSchedule['ot_holiday_dates'];
+        $validated['estimated_cto_hours'] = $this->resolveEstimatedHours($normalizedSchedule);
 
         $userIds = $validated['user_ids'] ?? null;
         unset($validated['user_ids']);

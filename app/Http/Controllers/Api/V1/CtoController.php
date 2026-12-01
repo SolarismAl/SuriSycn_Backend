@@ -146,9 +146,14 @@ class CtoController extends BaseApiController
             }
 
             $date = Carbon::parse($data['date']);
+            $dateStr = $date->format('Y-m-d');
 
-            // If OT schedule dates are configured on the Office Order, enforce OT window; otherwise fallback to valid_from..valid_until
-            if ($officeOrder->ot_start_date && $officeOrder->ot_end_date) {
+            // Enforce explicit OT dates when present; else OT date range; else valid_from..valid_until
+            if (is_array($officeOrder->ot_dates) && count($officeOrder->ot_dates) > 0) {
+                if (! in_array($dateStr, $officeOrder->ot_dates, true)) {
+                    return $this->errorResponse('The overtime date is not included in the authorized Office Order OT schedule.', 400);
+                }
+            } elseif ($officeOrder->ot_start_date && $officeOrder->ot_end_date) {
                 if (
                     $date->lt($officeOrder->ot_start_date->copy()->startOfDay()) ||
                     $date->gt($officeOrder->ot_end_date->copy()->endOfDay())
