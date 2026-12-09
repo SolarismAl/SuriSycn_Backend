@@ -12,6 +12,7 @@ use App\Services\CtoCalculationService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class CtoController extends BaseApiController
 {
@@ -32,6 +33,9 @@ class CtoController extends BaseApiController
         if ($request->user()->isAdmin() || $request->user()->isManager()) {
             $userId = $request->query('user_id');
             if ($userId && $userId !== 'all') {
+                if (! Str::isUuid((string) $userId)) {
+                    return $this->errorResponse('Invalid user_id format.', 422);
+                }
                 $query->where('user_id', $userId);
             }
         } else {
@@ -48,6 +52,8 @@ class CtoController extends BaseApiController
             $targetUserId = $request->query('user_id');
             if (! $targetUserId || $targetUserId === 'all') {
                 $targetUserId = null;
+            } elseif (! Str::isUuid((string) $targetUserId)) {
+                return $this->errorResponse('Invalid user_id format.', 422);
             }
         } else {
             $targetUserId = $request->user()->id;
@@ -169,12 +175,13 @@ class CtoController extends BaseApiController
 
             try {
                 $entry = DB::transaction(function () use ($user, $data, $officeOrder) {
+                    $this->ctoService->lockUser($user->id);
+
                     if ($officeOrder->estimated_cto_hours !== null) {
                         $existingLogged = (float) CtoEntry::where('user_id', $user->id)
                             ->where('office_order_id', $officeOrder->id)
                             ->where('type', 'earned')
                             ->whereIn('status', ['approved', 'pending'])
-                            ->lockForUpdate()
                             ->sum('hours');
 
                         if (($existingLogged + (float) $data['hours']) > ((float) $officeOrder->estimated_cto_hours + 0.01)) {

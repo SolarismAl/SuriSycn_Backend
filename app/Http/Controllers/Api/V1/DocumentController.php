@@ -28,6 +28,64 @@ class DocumentController extends BaseApiController
         'application/vnd.openxmlformats-officedocument.presentationml.presentation' => ['pptx'],
     ];
 
+    /**
+     * Explicit container/text MIME signatures that finfo may report for valid Office/CSV files.
+     */
+    private const CONTAINER_MIME_EQUIVALENTS = [
+        'application/zip' => [
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        ],
+        'application/vnd.ms-office' => [
+            'application/msword',
+            'application/vnd.ms-excel',
+            'application/vnd.ms-powerpoint',
+        ],
+        'application/x-ole-storage' => [
+            'application/msword',
+            'application/vnd.ms-excel',
+            'application/vnd.ms-powerpoint',
+        ],
+        'application/cdfv2' => [
+            'application/msword',
+            'application/vnd.ms-excel',
+            'application/vnd.ms-powerpoint',
+        ],
+        'text/plain' => [
+            'text/plain',
+            'text/csv',
+            'application/csv',
+        ],
+    ];
+
+    private function resolveValidatedMime(string $decoded, string $declaredMime): ?string
+    {
+        $finfo = new \finfo(FILEINFO_MIME_TYPE);
+        $rawDetected = strtolower((string) $finfo->buffer($decoded));
+        $detectedMime = trim(explode(';', $rawDetected)[0]);
+
+        if (isset(self::CONTAINER_MIME_EQUIVALENTS[$detectedMime])) {
+            if (in_array($declaredMime, self::CONTAINER_MIME_EQUIVALENTS[$detectedMime], true)) {
+                return $declaredMime;
+            }
+        }
+
+        if (isset(self::ALLOWED_MIME_TYPES[$detectedMime])) {
+            return $detectedMime;
+        }
+
+        return null;
+    }
+
+    private function sanitizeFilename(string $name, string $fallback = 'document'): string
+    {
+        $clean = basename(str_replace(['\\', "\0"], ['/', ''], $name));
+        $clean = preg_replace('/[^\w.\- ]+/', '_', $clean) ?: $fallback;
+
+        return Str::limit(trim($clean, ' .'), 200, '') ?: $fallback;
+    }
+
     private function canAccessDocument($user, Document $doc): bool
     {
         return $user->isAdmin() || $user->isManager() || $doc->owner_id === $user->id;
@@ -90,13 +148,16 @@ class DocumentController extends BaseApiController
             return $this->errorResponse('Requested item is not a downloadable file.', 400);
         }
 
+        $safeDownloadName = $this->sanitizeFilename((string) $doc->name);
+        $downloadHeaders = ['X-Content-Type-Options' => 'nosniff'];
+
         if (Storage::disk('local')->exists($doc->file_path)) {
-            return Storage::disk('local')->download($doc->file_path, $doc->name);
+            return Storage::disk('local')->download($doc->file_path, $safeDownloadName, $downloadHeaders);
         }
 
         // Backward compatibility for files previously stored on the public disk
         if (Storage::disk('public')->exists($doc->file_path)) {
-            return Storage::disk('public')->download($doc->file_path, $doc->name);
+            return Storage::disk('public')->download($doc->file_path, $safeDownloadName, $downloadHeaders);
         }
 
         return $this->errorResponse('File not found on storage.', 404);
@@ -157,24 +218,21 @@ class DocumentController extends BaseApiController
                 return $this->errorResponse('File size exceeds the 10MB maximum limit.', 422);
             }
 
-            $finfo = new \finfo(FILEINFO_MIME_TYPE);
-            $detectedMime = strtolower((string) $finfo->buffer($decoded));
-            $mime = isset(self::ALLOWED_MIME_TYPES[$detectedMime]) ? $detectedMime : $declaredMime;
+            $mime = $this->resolveValidatedMime($decoded, $declaredMime);
 
-            if (! isset(self::ALLOWED_MIME_TYPES[$mime])) {
+            if ($mime === null || ! isset(self::ALLOWED_MIME_TYPES[$mime])) {
                 return $this->errorResponse('Unsupported or disallowed file type.', 422);
             }
 
-            $rawName = basename(str_replace(['\\', "\0"], ['/', ''], $validated['file_name']));
+            $rawName = $this->sanitizeFilename($validated['file_name']);
             $extension = strtolower(pathinfo($rawName, PATHINFO_EXTENSION));
             $allowedExtensions = self::ALLOWED_MIME_TYPES[$mime];
             if (! $extension || ! in_array($extension, $allowedExtensions, true)) {
                 $extension = $allowedExtensions[0];
             }
 
-            $baseName = pathinfo($rawName, PATHINFO_FILENAME);
-            $safeDisplayBase = preg_replace('/[^\w.\- ]+/', '_', $baseName) ?: 'document';
-            $displayName = Str::limit($safeDisplayBase, 200, '') . '.' . $extension;
+            $baseName = pathinfo($rawName, PATHINFO_FILENAME) ?: 'document';
+            $displayName = Str::limit($baseName, 200, '') . '.' . $extension;
 
             $docType = 'other';
             if ($mime === 'application/pdf') {
@@ -222,7 +280,7 @@ class DocumentController extends BaseApiController
             return $this->errorResponse('Unauthorized to update this document.', 403);
         }
 
-        $doc->update(['name' => trim($validated['name'])]);
+        $doc->update(['name' => $this->sanitizeFilename($validated['name'], $doc->name)]);
         $doc->load('owner');
 
         return $this->successResponse($doc, 'Document renamed');

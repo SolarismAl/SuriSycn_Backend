@@ -21,12 +21,12 @@ class StoreCtoRequest extends FormRequest
             'type' => 'required|in:earned,used',
             'office_order_id' => 'required_if:type,earned|nullable|uuid|exists:office_orders,id',
             'date' => 'required|date',
-            'hours' => 'required|numeric|min:0.5',
+            'hours' => 'required|numeric|min:0.5|max:24',
             'reason' => 'required|string|max:500',
             'auto_allocate' => 'nullable|boolean',
-            'allocations' => 'nullable|array|min:1',
+            'allocations' => 'nullable|array|min:1|max:50',
             'allocations.*.office_order_id' => 'required_with:allocations|uuid|exists:office_orders,id',
-            'allocations.*.hours' => 'required_with:allocations|numeric|min:0.5',
+            'allocations.*.hours' => 'required_with:allocations|numeric|min:0.5|max:24',
         ];
 
         if ($this->input('type') === 'earned') {

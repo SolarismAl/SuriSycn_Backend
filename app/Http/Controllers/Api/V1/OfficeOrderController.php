@@ -7,6 +7,7 @@ use App\Services\CtoCalculationService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class OfficeOrderController extends BaseApiController
@@ -37,7 +38,11 @@ class OfficeOrderController extends BaseApiController
         // Attach balance breakdown for the requesting user (or a filtered user_id for admins/managers)
         $targetUserId = $user->id;
         if (($user->isAdmin() || $user->isManager()) && $request->filled('user_id') && $request->query('user_id') !== 'all') {
-            $targetUserId = (string) $request->query('user_id');
+            $requestedUserId = (string) $request->query('user_id');
+            if (! Str::isUuid($requestedUserId)) {
+                return $this->errorResponse('Invalid user_id format.', 422);
+            }
+            $targetUserId = $requestedUserId;
         }
 
         $balances = $this->ctoService->getBalancesByOrderForUser($targetUserId, $orders);

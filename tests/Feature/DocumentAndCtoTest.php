@@ -31,6 +31,21 @@ class DocumentAndCtoTest extends TestCase
             ])
             ->assertStatus(422);
 
+        // Reject HTML/script payload disguised with a spoofed application/pdf data URI
+        $spoofedPdfPayload = 'data:application/pdf;base64,' . base64_encode('<html><body><script>alert(1)</script></body></html>');
+        $this->actingAs($owner)
+            ->postJson('/api/v1/documents', [
+                'is_folder' => false,
+                'file_name' => 'spoofed.pdf',
+                'file_data' => $spoofedPdfPayload,
+            ])
+            ->assertStatus(422);
+
+        // Invalid non-UUID document route returns 404 rather than DB error
+        $this->actingAs($owner)
+            ->getJson('/api/v1/documents/not-a-uuid')
+            ->assertStatus(404);
+
         // Allow PDF upload on private local disk
         $pdfPayload = 'data:application/pdf;base64,' . base64_encode('%PDF-1.4 test');
         $uploadRes = $this->actingAs($owner)

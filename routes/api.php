@@ -11,6 +11,15 @@ use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\ReportController;
 
+$uuidPattern = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
+Route::pattern('id', $uuidPattern);
+Route::pattern('event', $uuidPattern);
+Route::pattern('reservation', $uuidPattern);
+Route::pattern('task', $uuidPattern);
+Route::pattern('document', $uuidPattern);
+Route::pattern('office_order', $uuidPattern);
+Route::pattern('announcement', $uuidPattern);
+
 Route::prefix('v1')->middleware('throttle:api')->group(function () {
     Route::middleware('throttle:auth')->group(function () {
         Route::post('/login', [AuthController::class, 'login']);

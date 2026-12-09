@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\CtoEntry;
 use App\Models\CtoEntryAllocation;
 use App\Models\OfficeOrder;
+use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -14,6 +15,15 @@ class CtoCalculationService
     private function pgBoolTrue(): string|bool
     {
         return DB::connection()->getDriverName() === 'pgsql' ? 'true' : true;
+    }
+
+    /**
+     * Acquire a row-level transaction lock on the user record so PostgreSQL/SQLite
+     * safely serialize concurrent balance updates without invalid FOR UPDATE on aggregates.
+     */
+    public function lockUser(string $userId): void
+    {
+        User::where('id', $userId)->lockForUpdate()->first();
     }
 
     /**
@@ -132,26 +142,22 @@ class CtoCalculationService
             return [];
         }
 
-        $earnedQuery = CtoEntry::where('user_id', $userId)
+        if ($lock) {
+            $this->lockUser($userId);
+        }
+
+        $earnedByOrder = CtoEntry::where('user_id', $userId)
             ->whereIn('office_order_id', $orderIds)
             ->where('type', 'earned')
-            ->where('status', 'approved');
-        if ($lock) {
-            $earnedQuery->lockForUpdate();
-        }
-        $earnedByOrder = $earnedQuery
+            ->where('status', 'approved')
             ->selectRaw('office_order_id, SUM(hours) as total')
             ->groupBy('office_order_id')
             ->pluck('total', 'office_order_id');
 
-        $pendingEarnedQuery = CtoEntry::where('user_id', $userId)
+        $pendingEarnedByOrder = CtoEntry::where('user_id', $userId)
             ->whereIn('office_order_id', $orderIds)
             ->where('type', 'earned')
-            ->where('status', 'pending');
-        if ($lock) {
-            $pendingEarnedQuery->lockForUpdate();
-        }
-        $pendingEarnedByOrder = $pendingEarnedQuery
+            ->where('status', 'pending')
             ->selectRaw('office_order_id, SUM(hours) as total')
             ->groupBy('office_order_id')
             ->pluck('total', 'office_order_id');
@@ -360,15 +366,15 @@ class CtoCalculationService
             $requiredByOrder[$entry->office_order_id] = (float) $entry->hours;
         } else {
             // Fallback global balance check if an entry had neither allocations nor office_order_id
+            $this->lockUser($entry->user_id);
+
             $earned = (float) CtoEntry::where('user_id', $entry->user_id)
                 ->where('type', 'earned')
                 ->where('status', 'approved')
-                ->lockForUpdate()
                 ->sum('hours');
             $used = (float) CtoEntry::where('user_id', $entry->user_id)
                 ->where('type', 'used')
                 ->where('status', 'approved')
-                ->lockForUpdate()
                 ->sum('hours');
 
             if (($earned - $used) + 0.001 < (float) $entry->hours) {
